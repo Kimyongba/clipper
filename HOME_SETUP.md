@@ -21,11 +21,25 @@ npm run dev
 ```sh
 cd clipper
 git checkout study
+git status          # pull 전에 반드시 확인
 git pull
 npm ci
 npm run db:migrate:local
 npm run dev
 ```
+
+### `git status`에 커밋 안 된 변경이 있으면
+
+집 PC에 이전에 작업하다 남은 변경이 있으면 `git pull`이 충돌로 멈출 수 있습니다. 실제로 이런 일이 있었습니다. 지우지 말고 먼저 stash로 보관한 뒤 pull 하세요.
+
+```sh
+git stash push -u -m "home PC local changes before pull"
+git pull
+```
+
+- 보관한 내용 보기: `git stash show -p stash@{0}`
+- 필요 없으면 삭제: `git stash drop`
+- 다시 꺼내기: `git stash pop` (충돌이 날 수 있음)
 
 `db:seed:local`은 로컬 DB의 모든 데이터(예약 포함)를 지우고 다시 채웁니다. 처음이거나 초기화가 필요할 때만 실행하세요.
 
@@ -50,4 +64,4 @@ git commit -m "wip: practice at home"
 git push
 ```
 
-회사 PC에서는 `git pull`로 받습니다.
+회사 PC에서는 `git status` 확인 후 `git pull`로 받습니다. 자세한 방법은 [OFFICE_SETUP.md](OFFICE_SETUP.md)를 따르세요.
