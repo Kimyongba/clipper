@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx tsc --noEmit*)",
+      "PowerShell(npx tsc --noEmit*)"
+    ],
+    "deny": [
+      "Bash(npm run deploy*)",
+      "Bash(npx wrangler deploy*)",
+      "Bash(npx vinext-cloudflare deploy*)",
+      "PowerShell(npm run deploy*)",
+      "PowerShell(npx wrangler deploy*)",
+      "PowerShell(npx vinext-cloudflare deploy*)"
+    ]
+  }
+}

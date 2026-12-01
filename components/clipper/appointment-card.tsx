@@ -11,6 +11,8 @@ import {
   UserRound,
 } from "lucide-react";
 
+import { formatWon } from "@/lib/clipper/format";
+import { formatKstLongDate, formatKstTime } from "@/lib/clipper/time";
 import type { AppointmentDetails } from "@/lib/clipper/types";
 
 type AppointmentCardProps = {
@@ -63,46 +65,17 @@ const statusLabels: Record<string, { label: string; className: string }> = {
   },
 };
 
-const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const months = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
-
-function asDate(value: Date | number | string | null | undefined) {
-  if (!value) return null;
-  return value instanceof Date ? value : new Date(value);
+function formatDate(value: DetailsForDisplay["startsAt"]) {
+  return formatKstLongDate(value) || "Date to be confirmed";
 }
 
-function formatDate(value: Date | number | string | null | undefined) {
-  const date = asDate(value);
-  if (!date || Number.isNaN(date.getTime())) return "Date to be confirmed";
-  return `${weekdays[date.getDay()]}, ${months[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
-}
-
-function formatTime(value: Date | number | string | null | undefined) {
-  const date = asDate(value);
-  if (!date || Number.isNaN(date.getTime())) return "Time to be confirmed";
-  const hour = date.getHours();
-  const minute = date.getMinutes().toString().padStart(2, "0");
-  const meridiem = hour >= 12 ? "PM" : "AM";
-  const twelveHour = hour % 12 || 12;
-  return `${twelveHour}:${minute} ${meridiem}`;
+function formatTime(value: DetailsForDisplay["startsAt"]) {
+  return formatKstTime(value) || "Time to be confirmed";
 }
 
 function formatPrice(priceCents: number | null | undefined) {
   if (typeof priceCents !== "number") return "Price to be confirmed";
-  return `₩${priceCents.toLocaleString("ko-KR")}`;
+  return formatWon(priceCents);
 }
 
 export function AppointmentCard({ appointment }: AppointmentCardProps) {
@@ -140,7 +113,7 @@ export function AppointmentCard({ appointment }: AppointmentCardProps) {
         <div className="space-y-5 px-5 py-6 sm:px-8 sm:py-7">
           <DetailRow icon={<CalendarDays aria-hidden="true" />} label="When">
             <strong className="block font-semibold text-[#0a2540]">{appointmentDate}</strong>
-            <span>{startTime} – {endTime}</span>
+            <span>{startTime} – {endTime} KST</span>
           </DetailRow>
           <DetailRow icon={<MapPin aria-hidden="true" />} label="Where">
             <strong className="block font-semibold text-[#0a2540]">At your home</strong>

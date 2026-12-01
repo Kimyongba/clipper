@@ -1,6 +1,7 @@
 import { Check, Heart, Sparkles } from "lucide-react";
 import Link from "next/link";
 
+import { formatKstLongDate } from "@/lib/clipper/time";
 import type { AppointmentDetails } from "@/lib/clipper/types";
 
 type BookingConfirmationProps = {
@@ -22,26 +23,8 @@ const statusLabels: Record<string, string> = {
   pending: "Pending",
 };
 
-const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const months = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
-
-function formatDate(value: Date | number | string | null | undefined) {
-  const date = value instanceof Date ? value : value ? new Date(value) : null;
-  if (!date || Number.isNaN(date.getTime())) return "your chosen day";
-  return `${weekdays[date.getDay()]}, ${months[date.getMonth()]} ${date.getDate()}`;
+function formatDate(value: ConfirmationDetails["startsAt"]) {
+  return formatKstLongDate(value, { withYear: false }) || "your chosen day";
 }
 
 export function BookingConfirmation({ appointment }: BookingConfirmationProps) {

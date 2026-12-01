@@ -1,137 +1,134 @@
-import { eq } from "drizzle-orm";
-
 import {
-  appointments,
-  groomingPackages,
-} from "@/db/schema";
-import { findAvailableGroomer } from "@/lib/clipper/data";
-import { getDatabase } from "@/lib/clipper/db";
+  findAvailableGroomer,
+  getPackageById,
+  insertAppointmentIfGroomerFree,
+} from "@/lib/clipper/data";
+import { jsonError as fail } from "@/lib/clipper/http";
+import {
+  BOOKING_LEAD_TIME_MS,
+  isOnSlotGrid,
+  visitEndsAt,
+} from "@/lib/clipper/time";
 
-type BookingRequest = {
-  petName?: unknown;
-  petBreed?: unknown;
-  packageId?: unknown;
-  neighborhood?: unknown;
-  address?: unknown;
-  startsAt?: unknown;
-};
+const REQUIRED_FIELDS = [
+  "petName",
+  "petBreed",
+  "packageId",
+  "neighborhood",
+  "address",
+  "startsAt",
+] as const;
+
+type RequiredField = (typeof REQUIRED_FIELDS)[number];
+
+const MAX_ATTEMPTS = 3;
+// No 0/O or 1/I, so references are easy to read back over the phone.
+const REFERENCE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function generateBookingReference(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  const code = Array.from(
+    bytes,
+    (byte) => REFERENCE_ALPHABET[byte % REFERENCE_ALPHABET.length],
+  ).join("");
+  return `CLP-${code}`;
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
+}
 
 export async function POST(request: Request) {
-  let input: BookingRequest;
+  let body: Record<string, unknown>;
 
   try {
-    input = (await request.json()) as BookingRequest;
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object") throw new Error("not an object");
+    body = parsed as Record<string, unknown>;
   } catch {
-    return Response.json(
-      { ok: false, error: "Request body must be valid JSON." },
-      { status: 400 },
-    );
+    return fail("Request body must be a valid JSON object.", 400);
   }
 
-  const requiredFields = [
-    "petName",
-    "petBreed",
-    "packageId",
-    "neighborhood",
-    "address",
-    "startsAt",
-  ] as const;
-  const missingFields = requiredFields.filter((field) => {
-    const value = input[field];
-    return typeof value !== "string" || value.trim().length === 0;
-  });
+  const input = {} as Record<RequiredField, string>;
+  const missingFields: RequiredField[] = [];
+  for (const field of REQUIRED_FIELDS) {
+    const value = body[field];
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (!trimmed) missingFields.push(field);
+    input[field] = trimmed;
+  }
 
   if (missingFields.length > 0) {
-    return Response.json(
-      {
-        ok: false,
-        error: `Missing required fields: ${missingFields.join(", ")}.`,
-      },
-      { status: 400 },
-    );
+    return fail(`Missing required fields: ${missingFields.join(", ")}.`, 400);
   }
 
-  const petName = input.petName as string;
-  const petBreed = input.petBreed as string;
-  const packageId = input.packageId as string;
-  const neighborhood = input.neighborhood as string;
-  const address = input.address as string;
-  const startsAt = new Date(input.startsAt as string);
-
+  const startsAt = new Date(input.startsAt);
   if (Number.isNaN(startsAt.getTime())) {
-    return Response.json(
-      { ok: false, error: "startsAt must be a valid date." },
-      { status: 400 },
-    );
+    return fail("startsAt must be a valid date.", 400);
+  }
+  if (!isOnSlotGrid(startsAt)) {
+    return fail("startsAt must be on a 30-minute boundary.", 400);
+  }
+  if (startsAt.getTime() < Date.now() + BOOKING_LEAD_TIME_MS) {
+    return fail("That time is too soon. Please choose a later slot.", 400);
   }
 
-  const db = getDatabase();
-  const [groomingPackage] = await db
-    .select()
-    .from(groomingPackages)
-    .where(eq(groomingPackages.id, packageId))
-    .limit(1);
+  try {
+    const groomingPackage = await getPackageById(input.packageId);
+    if (!groomingPackage) {
+      return fail("Grooming package was not found.", 404);
+    }
 
-  if (!groomingPackage) {
-    return Response.json(
-      { ok: false, error: "Grooming package was not found." },
-      { status: 404 },
+    const endsAt = visitEndsAt(startsAt, groomingPackage.durationMinutes);
+
+    // Retry when another request takes the groomer between the lookup and
+    // the insert, or (very rarely) when the reference is already taken.
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const groomerId = await findAvailableGroomer(
+        input.neighborhood,
+        startsAt,
+        endsAt,
+      );
+
+      if (!groomerId) {
+        return fail(
+          "No groomer is available for that neighborhood and time.",
+          409,
+        );
+      }
+
+      const bookingReference = generateBookingReference();
+
+      try {
+        const inserted = await insertAppointmentIfGroomerFree({
+          id: `apt_${crypto.randomUUID()}`,
+          bookingReference,
+          petName: input.petName,
+          petBreed: input.petBreed,
+          groomerId,
+          packageId: groomingPackage.id,
+          address: input.address,
+          neighborhood: input.neighborhood,
+          startsAt,
+          endsAt,
+          priceCents: groomingPackage.priceCents,
+        });
+
+        if (inserted) {
+          console.info("Clipper booking created", { bookingReference });
+          return Response.json({ ok: true, reference: bookingReference });
+        }
+      } catch (error) {
+        if (!isUniqueConstraintError(error)) throw error;
+      }
+    }
+
+    return fail(
+      "That time was just booked. Please choose another slot.",
+      409,
     );
+  } catch (error) {
+    console.error("Failed to create booking", error);
+    return fail("We could not save that booking. Please try again.", 500);
   }
-
-  const endsAt = new Date(
-    startsAt.getTime() + groomingPackage.durationMinutes * 60 * 1000,
-  );
-  const groomerId = await findAvailableGroomer(
-    neighborhood,
-    startsAt,
-    endsAt,
-  );
-
-  if (!groomerId) {
-    return Response.json(
-      {
-        ok: false,
-        error: "No groomer is available for that neighborhood and time.",
-      },
-      { status: 409 },
-    );
-  }
-
-  const now = new Date();
-  const bookingReference = `CLP-${Math.random()
-    .toString(36)
-    .slice(2, 8)
-    .toUpperCase()}`;
-  const appointmentId = `apt_${Date.now()}_${Math.random()
-    .toString(36)
-    .slice(2, 7)}`;
-
-  await db.insert(appointments).values({
-    id: appointmentId,
-    bookingReference,
-    petName: petName.trim(),
-    petBreed: petBreed.trim(),
-    groomerId,
-    packageId,
-    address: address.trim(),
-    neighborhood: neighborhood.trim(),
-    startsAt,
-    endsAt,
-    status: "confirmed",
-    priceCents: groomingPackage.priceCents,
-    notes: null,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  // log it, don't make the customer wait for it
-  Promise.resolve().then(() => {
-    console.info("Clipper booking created", {
-      bookingReference,
-      petName: petName.trim(),
-    });
-  });
-
-  return Response.json({ ok: true, reference: bookingReference });
 }

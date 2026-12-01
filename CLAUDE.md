@@ -42,11 +42,18 @@ Run `npm run build` before `start` or `deploy`, because both use the generated `
 - `db/schema.ts` is the Drizzle schema source. For schema changes: edit it, run `npx drizzle-kit generate`, then run `npm run db:migrate:local`. Keep the Wrangler migration workflow; do not replace it with `drizzle-kit push`.
 - Wrangler records applied D1 migrations in the database's `d1_migrations` table. `drizzle/meta/_journal.json` is Drizzle generation metadata, not Wrangler's applied-migration state.
 - Timestamps use integer `timestamp_ms`; booleans use integers. Serialize `Date` values to ISO strings in the data layer before crossing the server/client boundary.
-- Business times are **KST (`Asia/Seoul`)**. The current `findAvailableGroomer` implementation derives weekday and time with UTC getters; treat that as a known bug and do not propagate it.
-- Monetary values are Korean won even though the column is named `price_cents`. A stored value of `65000` means `₩65,000`; do not divide it by 100.
+- Business times are **KST (`Asia/Seoul`)**. Use the helpers in `lib/clipper/time.ts` (`kstParts`, `kstDateTime`, `formatKst*`) for every weekday/time comparison and every displayed date; never use local-time or UTC getters (`getHours`, `getUTCDay`, …) on business times.
+- Monetary values are Korean won even though the column is named `price_cents`. A stored value of `65000` means `₩65,000`; do not divide it by 100. Format with `formatWon` from `lib/clipper/format.ts`.
+- Groomer assignment (`findAvailableGroomer`) and slot listing (`getAvailableSlots`) share `pickFreeGroomer` in `lib/clipper/data.ts`; change availability rules there so both stay in agreement. Bookings are inserted with `insertAppointmentIfGroomerFree`, which re-checks overlap in the same statement.
 - `wrangler.jsonc` currently uses `database_id: "local"`; remote deployment requires a real D1 database ID.
 
 ## Known gaps
 
-- `/api/booking-options` returns packages and neighborhoods but not available slots. The booking UI therefore uses hardcoded fallback slots. Real slot availability still needs a server-backed source.
+- Slots come from `GET /api/availability?neighborhood=&packageId=`: next 7 KST days, 30-minute grid, at least 2 hours ahead. There is no per-day capacity, buffer between visits, or travel time between neighborhoods.
 - There is no authentication. Appointment lookup relies on the booking reference.
+
+
+## Skills
+
+- You have the following Markdown files ready to read:
+  - /vercel-react-best-practices (use this when you need to know about React and Next.js performance optimization guidelines from Vercel Engineering. This skill should be used when writing, reviewing, or refactoring React/Next.js code to ensure optimal performance patterns. Triggers on tasks involving React components, Next.js pages, data fetching, bundle optimization, or performance improvements.)

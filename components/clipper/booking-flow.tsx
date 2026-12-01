@@ -1,176 +1,159 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Alert, AlertDescription, Button, Input } from "@/components/ui";
+import { formatWon } from "@/lib/clipper/format";
+import { formatKstDate, formatKstTime, kstParts } from "@/lib/clipper/time";
+import type { AvailableSlot, BookingOption } from "@/lib/clipper/types";
 import { cn } from "@/lib/utils";
 
-type PackageOption = {
-  id: string;
-  name: string;
-  description: string;
-  durationMinutes: number;
-  priceCents: number;
-};
-
-type NeighborhoodOption = string | { id?: string; name: string };
-
-type ApiSlot = {
-  id?: string;
-  startsAt?: string | number;
-  endsAt?: string | number;
-  date?: string;
-  time?: string;
-  label?: string;
-  groomerName?: string;
-};
-
-type BookingOptionsResponse = {
-  packages: PackageOption[];
-  neighborhoods: NeighborhoodOption[];
-  availableSlots?: ApiSlot[];
-  slots?: ApiSlot[];
-};
-
-type SlotOption = {
-  id: string;
-  startsAt: string;
-  endsAt?: string | number;
+type SlotOption = AvailableSlot & {
   dateKey: string;
   dateLabel: string;
   timeLabel: string;
-  groomerName?: string;
 };
 
-function formatMoney(cents: number) {
-  return `₩${cents.toLocaleString("ko-KR")}`;
-}
+const SLOTS_ERROR = "We couldn’t load available times.";
+const SAVE_ERROR = "We couldn’t save that visit. Please check your details and try again.";
 
-function formatDateLabel(date: Date) {
-  return new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric" }).format(date);
-}
+// Shown until /api/booking-options responds, and kept if it is unreachable.
+// Times are never hardcoded: slots always come from /api/availability.
+const FALLBACK_OPTIONS: BookingOption = {
+  packages: [
+    { id: "pkg_bath_brush", name: "Bath & Brush", description: "A refreshing bath, blow dry, brush-out, and nail trim.", durationMinutes: 60, priceCents: 65000 },
+    { id: "pkg_full_groom", name: "Full Groom", description: "Bath, brush-out, haircut, nail trim, and ear cleaning.", durationMinutes: 90, priceCents: 95000 },
+    { id: "pkg_deluxe", name: "Deluxe Spa", description: "Full grooming plus teeth brushing and a soothing paw treatment.", durationMinutes: 120, priceCents: 135000 },
+  ],
+  neighborhoods: ["Gangnam", "Hannam-dong", "Itaewon", "Mangwon-dong", "Seongsu-dong", "Yeonnam-dong"],
+};
 
-function formatTimeLabel(date: Date) {
-  return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(date);
-}
-
-function normalizeSlot(slot: ApiSlot, index: number): SlotOption | null {
-  const startsAt = slot.startsAt ?? (slot.date && slot.time ? `${slot.date}T${slot.time}` : undefined);
-  if (!startsAt) return null;
-  const date = new Date(startsAt);
-  if (Number.isNaN(date.getTime())) return null;
+function toSlotOption(slot: AvailableSlot): SlotOption {
   return {
-    id: slot.id ?? `slot-${index}-${date.toISOString()}`,
-    startsAt: String(startsAt),
-    endsAt: slot.endsAt,
-    dateKey: date.toISOString().slice(0, 10),
-    dateLabel: formatDateLabel(date),
-    timeLabel: slot.label ?? formatTimeLabel(date),
-    groomerName: slot.groomerName,
+    ...slot,
+    dateKey: kstParts(new Date(slot.startsAt)).dateKey,
+    dateLabel: formatKstDate(slot.startsAt),
+    timeLabel: formatKstTime(slot.startsAt),
   };
 }
 
-function mergeOptions(current: BookingOptionsResponse, incoming: Partial<BookingOptionsResponse>): BookingOptionsResponse {
-  return {
-    ...current,
-    ...incoming,
-    packages: incoming.packages?.length ? incoming.packages : current.packages,
-    neighborhoods: incoming.neighborhoods?.length ? incoming.neighborhoods : current.neighborhoods,
-    availableSlots: incoming.availableSlots?.length ? incoming.availableSlots : current.availableSlots,
-    slots: incoming.slots?.length ? incoming.slots : current.slots,
-  };
+async function readError(response: Response, fallback: string) {
+  try {
+    const data = (await response.json()) as { error?: unknown };
+    return typeof data.error === "string" ? data.error : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 export function BookingFlow({ sectionId = "book", variant = "prism", theme = { ink: "#0a2540", accent: "#635bff" } }: { sectionId?: string; variant?: "prism"; theme?: { ink: string; accent: string } }) {
-  const fallbackOptions: BookingOptionsResponse = {
-    packages: [
-      { id: "pkg_bath_brush", name: "Bath & Brush", description: "A refreshing bath, blow dry, brush-out, and nail trim.", durationMinutes: 60, priceCents: 65000 },
-      { id: "pkg_full_groom", name: "Full Groom", description: "Bath, brush-out, haircut, nail trim, and ear cleaning.", durationMinutes: 90, priceCents: 95000 },
-      { id: "pkg_deluxe", name: "Deluxe Spa", description: "Full grooming plus teeth brushing and a soothing paw treatment.", durationMinutes: 120, priceCents: 135000 },
-    ],
-    neighborhoods: ["Hannam-dong", "Yeonnam-dong", "Seongsu-dong", "Itaewon", "Gangnam", "Mangwon-dong"],
-    availableSlots: [
-      { id: "fallback-fri-10", startsAt: "2026-08-21T10:00:00Z", label: "10:00 AM" },
-      { id: "fallback-fri-13", startsAt: "2026-08-21T13:00:00Z", label: "1:00 PM" },
-      { id: "fallback-sat-11", startsAt: "2026-08-22T11:00:00Z", label: "11:00 AM" },
-      { id: "fallback-sat-14", startsAt: "2026-08-22T14:00:00Z", label: "2:00 PM" },
-    ],
-  };
-
-  const [options, setOptions] = useState<BookingOptionsResponse>(fallbackOptions);
+  const [options, setOptions] = useState<BookingOption>(FALLBACK_OPTIONS);
   const [petName, setPetName] = useState("Luna");
   const [petBreed, setPetBreed] = useState("Miniature Poodle");
   const [selectedPackageId, setSelectedPackageId] = useState("pkg_full_groom");
   const [selectedNeighborhood, setSelectedNeighborhood] = useState("Itaewon");
   const [address, setAddress] = useState("42 Itaewon-ro 27ga-gil");
-  const [selectedSlotId, setSelectedSlotId] = useState("fallback-fri-10");
-  const [totalPrice, setTotalPrice] = useState(95000);
-  const [durationMinutes, setDurationMinutes] = useState(90);
+  const [addressDetail, setAddressDetail] = useState("");
+  const [slots, setSlots] = useState<SlotOption[]>([]);
+  const [selectedSlotId, setSelectedSlotId] = useState("");
   const [loadingOptions, setLoadingOptions] = useState(true);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [slotsError, setSlotsError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
 
   const selectedPackage = options.packages.find((pkg) => pkg.id === selectedPackageId);
-  const neighborhoods = options.neighborhoods.map((neighborhood) => typeof neighborhood === "string" ? neighborhood : neighborhood.name);
-  const slots = (options.availableSlots ?? options.slots ?? []).map(normalizeSlot).filter((slot): slot is SlotOption => Boolean(slot));
-  const groupedSlots = slots.reduce<Record<string, SlotOption[]>>((groups, slot) => {
-    groups[slot.dateKey] = [...(groups[slot.dateKey] ?? []), slot];
-    return groups;
-  }, {});
-  const selectedSlot = slots.find((slot) => slot.id === selectedSlotId);
+  const totalPrice = selectedPackage?.priceCents ?? 0;
+  const durationMinutes = selectedPackage?.durationMinutes ?? 0;
+  const groupedSlots = useMemo(
+    () =>
+      slots.reduce<Record<string, SlotOption[]>>((groups, slot) => {
+        (groups[slot.dateKey] ??= []).push(slot);
+        return groups;
+      }, {}),
+    [slots],
+  );
+  const selectedSlot = slots.find((slot) => slot.startsAt === selectedSlotId);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoadingOptions(true);
-    fetch("/api/booking-options")
+    const controller = new AbortController();
+    fetch("/api/booking-options", { signal: controller.signal })
       .then((response) => {
         if (!response.ok) throw new Error("Could not load booking options");
-        return response.json() as Promise<BookingOptionsResponse>;
+        return response.json() as Promise<BookingOption>;
       })
       .then((data) => {
-        if (cancelled) return;
-        setOptions((current) => mergeOptions(current, data));
-        const firstSlot = data.availableSlots?.[0] ?? data.slots?.[0] ?? options.availableSlots?.[0] ?? options.slots?.[0];
-        setSelectedSlotId(firstSlot?.id ?? "");
+        setOptions((current) => ({
+          packages: data.packages?.length ? data.packages : current.packages,
+          neighborhoods: data.neighborhoods?.length ? data.neighborhoods : current.neighborhoods,
+        }));
       })
       .catch(() => {
-        // Keep the local booking options available when the API is offline.
+        // Keep the fallback packages and neighborhoods when the API is offline.
       })
       .finally(() => {
-        if (!cancelled) setLoadingOptions(false);
+        if (!controller.signal.aborted) setLoadingOptions(false);
       });
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
-    setTotalPrice(selectedPackage?.priceCents ?? 0);
-    setDurationMinutes(selectedPackage?.durationMinutes ?? 0);
-  }, [selectedPackage]);
+    setSlotsError("");
+    if (!selectedNeighborhood || !selectedPackageId) {
+      setSlots([]);
+      setSelectedSlotId("");
+      return;
+    }
+
+    const controller = new AbortController();
+    const query = new URLSearchParams({ neighborhood: selectedNeighborhood, packageId: selectedPackageId });
+    setLoadingSlots(true);
+    fetch(`/api/availability?${query}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readError(response, SLOTS_ERROR));
+        return response.json() as Promise<{ slots: AvailableSlot[] }>;
+      })
+      .then((data) => {
+        const nextSlots = data.slots.map(toSlotOption);
+        setSlots(nextSlots);
+        setSelectedSlotId((current) => (nextSlots.some((slot) => slot.startsAt === current) ? current : nextSlots[0]?.startsAt ?? ""));
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setSlots([]);
+        setSelectedSlotId("");
+        setSlotsError((error as Error).message || SLOTS_ERROR);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingSlots(false);
+      });
+    return () => controller.abort();
+  }, [selectedNeighborhood, selectedPackageId]);
 
   function validateAndSubmit() {
-    if (!petName.trim() || !petBreed || !selectedPackageId || !selectedNeighborhood || !address || !selectedSlot) {
+    if (!petName.trim() || !petBreed || !address.trim() || !selectedSlot) {
       setFormError("Please complete each step before booking your Clipper visit.");
       return;
     }
     setSubmitting(true);
     setFormError("");
+    const fullAddress = [address.trim(), addressDetail.trim()].filter(Boolean).join(", ");
     fetch("/api/bookings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ petName: petName.trim(), petBreed, packageId: selectedPackageId, neighborhood: selectedNeighborhood, address, startsAt: selectedSlot.startsAt, endsAt: selectedSlot.endsAt, priceCents: totalPrice, durationMinutes }),
+      body: JSON.stringify({ petName: petName.trim(), petBreed, packageId: selectedPackageId, neighborhood: selectedNeighborhood, address: fullAddress, startsAt: selectedSlot.startsAt }),
     })
-      .then((response) => {
-        if (!response.ok) throw new Error("Could not create booking");
-        return response.json() as Promise<{ reference?: string; bookingReference?: string }>;
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readError(response, SAVE_ERROR));
+        return response.json() as Promise<{ reference?: string }>;
       })
       .then((data) => {
-        const reference = data.reference ?? data.bookingReference;
-        if (!reference) throw new Error("Booking reference missing");
-        window.location.assign(`/appointments/${encodeURIComponent(reference)}`);
+        if (!data.reference) throw new Error("We couldn’t confirm that visit. Please try again.");
+        window.location.assign(`/appointments/${encodeURIComponent(data.reference)}`);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         setSubmitting(false);
-        setFormError("We couldn’t save that visit. Please check your details and try again.");
+        setFormError((error as Error).message || SAVE_ERROR);
       });
   }
 
@@ -197,24 +180,24 @@ export function BookingFlow({ sectionId = "book", variant = "prism", theme = { i
 
                 <fieldset>
                   <legend className="mb-4 text-lg font-bold tracking-[-0.025em]" style={{ color: ink }}>1. Who are we grooming?</legend>
-                  <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-[#53627a]">Pet name<Input aria-label="Pet name" value={petName} onChange={(event) => setPetName(event.target.value)} placeholder="e.g. Luna" className="mt-2 h-12 rounded-md border-[#dbe3ef] bg-white px-4 text-base font-normal text-[#0a2540] focus-visible:ring-[#635bff]" /></label><label className="text-xs font-bold text-[#53627a]">Breed<select aria-label="Breed" value={petBreed} onChange={(event) => setPetBreed(event.target.value)} className="mt-2 h-12 w-full rounded-md border border-[#dbe3ef] bg-white px-4 text-base font-normal text-[#0a2540] outline-none focus:border-[#635bff]"><option value="">Choose a breed</option><option>Golden Retriever</option><option>Labrador Retriever</option><option>French Bulldog</option><option>German Shepherd</option><option>Poodle</option><option>Miniature Poodle</option><option>Pomeranian</option><option>Shiba Inu</option><option>Welsh Corgi</option><option>Yorkshire Terrier</option><option>Mixed Breed</option></select></label></div>
+                  <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-[#53627a]">Pet name<Input aria-label="Pet name" value={petName} onChange={(event) => setPetName(event.target.value)} placeholder="e.g. Luna" className="mt-2 h-12 rounded-md border-[#dbe3ef] bg-white px-4 text-base font-normal text-[#0a2540] focus-visible:ring-[#635bff]" /></label><label className="text-xs font-bold text-[#53627a]">Breed<select aria-label="Breed" value={petBreed} onChange={(event) => setPetBreed(event.target.value)} className="mt-2 h-12 w-full rounded-md border border-[#dbe3ef] bg-white px-4 text-base font-normal text-[#0a2540] outline-none focus:border-[#635bff]"><option value="">Choose a breed</option><option>Chihuahua</option><option>French Bulldog</option><option>German Shepherd</option><option>Golden Retriever</option><option>Labrador Retriever</option><option>Miniature Poodle</option><option>Pit Bull</option><option>Pomeranian</option><option>Poodle</option><option>Shiba Inu</option><option>Welsh Corgi</option><option>Yorkshire Terrier</option><option>Mixed Breed</option></select></label></div>
                 </fieldset>
 
                 <fieldset>
                   <legend className="mb-4 text-lg font-bold tracking-[-0.025em]" style={{ color: ink }}>2. Choose a service</legend>
-                  <div className="divide-y divide-[#e6ebf1] border-y border-[#e6ebf1]">{options.packages.map((pkg) => <button type="button" key={pkg.id} onClick={() => { setSelectedPackageId(pkg.id); setFormError(""); }} className={cn("grid w-full grid-cols-[1fr_auto] items-center gap-5 px-1 py-5 text-left", selectedPackageId === pkg.id ? "" : "opacity-70 hover:opacity-100")}><span><span className="flex items-center gap-2 font-bold" style={{ color: ink }}><span className="size-2 rounded-full" style={{ background: selectedPackageId === pkg.id ? accent : "#dbe3ef" }} />{pkg.name}</span><span className="mt-1 block pl-4 text-xs leading-5 text-[#8898aa]">{pkg.description}</span></span><span className="text-right"><span className="block font-bold" style={{ color: ink }}>{formatMoney(pkg.priceCents)}</span><span className="text-xs text-[#8898aa]">{pkg.durationMinutes} min</span></span></button>)}</div>
+                  <div className="divide-y divide-[#e6ebf1] border-y border-[#e6ebf1]">{options.packages.map((pkg) => <button type="button" key={pkg.id} onClick={() => { setSelectedPackageId(pkg.id); setFormError(""); }} className={cn("grid w-full grid-cols-[1fr_auto] items-center gap-5 px-1 py-5 text-left", selectedPackageId === pkg.id ? "" : "opacity-70 hover:opacity-100")}><span><span className="flex items-center gap-2 font-bold" style={{ color: ink }}><span className="size-2 rounded-full" style={{ background: selectedPackageId === pkg.id ? accent : "#dbe3ef" }} />{pkg.name}</span><span className="mt-1 block pl-4 text-xs leading-5 text-[#8898aa]">{pkg.description}</span></span><span className="text-right"><span className="block font-bold" style={{ color: ink }}>{formatWon(pkg.priceCents)}</span><span className="text-xs text-[#8898aa]">{pkg.durationMinutes} min</span></span></button>)}</div>
                 </fieldset>
 
                 <fieldset>
                   <legend className="mb-4 text-lg font-bold tracking-[-0.025em]" style={{ color: ink }}>3. Where should we arrive?</legend>
-                  <div className="grid gap-3 sm:grid-cols-[1.25fr_0.75fr]"><Input aria-label="Street address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Street address" className="h-12 rounded-md border-[#dbe3ef] bg-white px-4 focus-visible:ring-[#705cf6]" /><select aria-label="Neighborhood" value={selectedNeighborhood} onChange={(event) => setSelectedNeighborhood(event.target.value)} className="h-12 rounded-md border border-[#dbe3ef] bg-white px-4 text-sm outline-none"><option value="">Neighborhood</option>{neighborhoods.map((neighborhood) => <option key={neighborhood} value={neighborhood}>{neighborhood}</option>)}</select></div>
-                  <Input placeholder="Apartment, floor, or gate code (optional)" className="mt-3 h-11 rounded-md border-[#dbe3ef] bg-white px-4" />
+                  <div className="grid gap-3 sm:grid-cols-[1.25fr_0.75fr]"><Input aria-label="Street address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Street address" className="h-12 rounded-md border-[#dbe3ef] bg-white px-4 focus-visible:ring-[#705cf6]" /><select aria-label="Neighborhood" value={selectedNeighborhood} onChange={(event) => setSelectedNeighborhood(event.target.value)} className="h-12 rounded-md border border-[#dbe3ef] bg-white px-4 text-sm outline-none"><option value="">Neighborhood</option>{options.neighborhoods.map((neighborhood) => <option key={neighborhood} value={neighborhood}>{neighborhood}</option>)}</select></div>
+                  <Input aria-label="Apartment, floor, or gate code" value={addressDetail} onChange={(event) => setAddressDetail(event.target.value)} placeholder="Apartment, floor, or gate code (optional)" className="mt-3 h-11 rounded-md border-[#dbe3ef] bg-white px-4" />
                 </fieldset>
 
                 <fieldset>
                   <legend className="mb-1 text-lg font-bold tracking-[-0.025em]" style={{ color: ink }}>4. Pick an arrival time</legend>
                   <p className="mb-4 text-xs text-[#8898aa]">All times KST · matched against live groomer routes</p>
-                  <div className="grid gap-5 sm:grid-cols-2">{Object.entries(groupedSlots).map(([dateKey, dateSlots]) => <div key={dateKey}><p className="mb-2 text-sm font-bold" style={{ color: ink }}>{dateSlots[0]?.dateLabel}</p><div className="grid grid-cols-2 gap-2">{dateSlots.map((slot) => <button type="button" key={slot.id} onClick={() => { setSelectedSlotId(slot.id); setFormError(""); }} className={cn("rounded-md border px-3 py-3 text-sm font-bold", selectedSlotId === slot.id ? "text-white" : "border-[#dbe3ef] bg-white text-[#425466]")} style={selectedSlotId === slot.id ? { background: accent, borderColor: accent } : undefined}>{slot.timeLabel}</button>)}</div></div>)}{!slots.length && <p className="text-sm text-[#53627a]">No routes are open for this address yet.</p>}</div>
+                  <div className="grid gap-5 sm:grid-cols-2">{Object.entries(groupedSlots).map(([dateKey, dateSlots]) => <div key={dateKey}><p className="mb-2 text-sm font-bold" style={{ color: ink }}>{dateSlots[0]?.dateLabel}</p><div className="grid grid-cols-2 gap-2">{dateSlots.map((slot) => <button type="button" key={slot.startsAt} onClick={() => { setSelectedSlotId(slot.startsAt); setFormError(""); }} className={cn("rounded-md border px-3 py-3 text-sm font-bold", selectedSlotId === slot.startsAt ? "text-white" : "border-[#dbe3ef] bg-white text-[#425466]")} style={selectedSlotId === slot.startsAt ? { background: accent, borderColor: accent } : undefined}>{slot.timeLabel}</button>)}</div></div>)}{loadingSlots && <p className="text-sm text-[#8898aa]">Checking open routes…</p>}{!loadingSlots && slotsError && <p className="text-sm text-[#8f3d30]">{slotsError}</p>}{!loadingSlots && !slotsError && !slots.length && <p className="text-sm text-[#53627a]">No routes are open for this neighborhood and service this week.</p>}</div>
                 </fieldset>
               </div>
 
@@ -224,8 +207,8 @@ export function BookingFlow({ sectionId = "book", variant = "prism", theme = { i
                   <p className="mt-5 text-2xl font-bold tracking-[-0.04em]" style={{ color: ink }}>{petName || "Your pet"}</p>
                   <p className="mt-1 text-sm text-[#53627a]">{selectedPackage?.name ?? "Choose a service"}</p>
                   <dl className="mt-7 space-y-4 border-y border-[#dbe3ef] py-5 text-sm"><div className="flex justify-between gap-3"><dt className="text-[#8898aa]">Arrival</dt><dd className="text-right font-semibold" style={{ color: ink }}>{selectedSlot ? `${selectedSlot.dateLabel}, ${selectedSlot.timeLabel}` : "Not selected"}</dd></div><div className="flex justify-between"><dt className="text-[#8898aa]">Duration</dt><dd className="font-semibold" style={{ color: ink }}>{durationMinutes} min</dd></div><div className="flex justify-between"><dt className="text-[#8898aa]">Neighborhood</dt><dd className="font-semibold" style={{ color: ink }}>{selectedNeighborhood || "Not selected"}</dd></div></dl>
-                  <div className="my-6 flex items-end justify-between"><span className="text-sm font-semibold text-[#53627a]">Total</span><span className="text-3xl font-bold tracking-[-0.05em]" style={{ color: ink }}>{formatMoney(totalPrice)}</span></div>
-                  <Button type="button" onClick={validateAndSubmit} disabled={submitting || loadingOptions} className="h-12 w-full rounded-md text-sm font-bold !text-white shadow-none" style={{ background: accent }}>{submitting ? "Saving your spot…" : "Confirm visit →"}</Button>
+                  <div className="my-6 flex items-end justify-between"><span className="text-sm font-semibold text-[#53627a]">Total</span><span className="text-3xl font-bold tracking-[-0.05em]" style={{ color: ink }}>{formatWon(totalPrice)}</span></div>
+                  <Button type="button" onClick={validateAndSubmit} disabled={submitting || loadingOptions || loadingSlots || !selectedSlot} className="h-12 w-full rounded-md text-sm font-bold !text-white shadow-none" style={{ background: accent }}>{submitting ? "Saving your spot…" : "Confirm visit →"}</Button>
                   <p className="mt-3 text-center text-[0.68rem] leading-5 text-[#8898aa]">No charge until your groomer is confirmed.</p>
                 </div>
               </aside>

@@ -7,6 +7,12 @@ export type BookingOption = {
   neighborhoods: string[];
 };
 
+/** A bookable start time with at least one free groomer. ISO timestamps. */
+export type AvailableSlot = {
+  startsAt: string;
+  endsAt: string;
+};
+
 export type AppointmentDetails = Omit<
   typeof appointments.$inferSelect,
   "startsAt" | "endsAt" | "createdAt" | "updatedAt"
