@@ -19,8 +19,10 @@ import {
 } from "@/db/schema";
 
 import { getDatabase } from "./db";
+import { CANCELLABLE_STATUS } from "./policy";
 import {
   BOOKING_LEAD_TIME_MS,
+  CANCELLATION_CUTOFF_MS,
   DAY_MS,
   SLOT_INTERVAL_MS,
   kstDateTime,
@@ -84,6 +86,7 @@ function toAppointmentDetails(row: AppointmentRow): AppointmentDetails {
     package: row.groomingPackage,
     startsAt: row.appointment.startsAt.toISOString(),
     endsAt: row.appointment.endsAt.toISOString(),
+    cancelledAt: row.appointment.cancelledAt?.toISOString() ?? null,
     createdAt: row.appointment.createdAt.toISOString(),
     updatedAt: row.appointment.updatedAt.toISOString(),
   };
@@ -174,6 +177,55 @@ export async function insertAppointmentIfGroomerFree(
   `);
 
   return result.meta.changes > 0;
+}
+
+export type CancelAppointmentResult =
+  | { outcome: "cancelled" }
+  | { outcome: "already_cancelled" }
+  | { outcome: "not_found" }
+  | { outcome: "not_cancellable"; status: string }
+  | { outcome: "too_late" };
+
+/**
+ * Cancels a confirmed appointment that starts at least
+ * `CANCELLATION_CUTOFF_MS` from now. The status and cutoff checks run in the
+ * same UPDATE, so a request that races the cutoff or another status change
+ * cannot cancel a visit it should not. When nothing changed, the row is read
+ * back to report why; an already-cancelled visit is reported separately so
+ * callers can treat a repeated request as success.
+ */
+export async function cancelAppointmentByReference(
+  reference: string,
+  reason: string | null,
+): Promise<CancelAppointmentResult> {
+  const db = getDatabase();
+  const now = Date.now();
+  const latestCancellableStart = now + CANCELLATION_CUTOFF_MS;
+
+  const result = await db.run(sql`
+    UPDATE appointments
+    SET status = 'cancelled',
+        cancelled_at = ${now},
+        cancellation_reason = ${reason},
+        updated_at = ${now}
+    WHERE booking_reference = ${reference}
+      AND status = ${CANCELLABLE_STATUS}
+      AND starts_at >= ${latestCancellableStart}
+  `);
+  if (result.meta.changes > 0) return { outcome: "cancelled" };
+
+  const [row] = await db
+    .select({ status: appointments.status })
+    .from(appointments)
+    .where(eq(appointments.bookingReference, reference))
+    .limit(1);
+
+  if (!row) return { outcome: "not_found" };
+  if (row.status === "cancelled") return { outcome: "already_cancelled" };
+  if (row.status !== CANCELLABLE_STATUS) {
+    return { outcome: "not_cancellable", status: row.status };
+  }
+  return { outcome: "too_late" };
 }
 
 // ---------------------------------------------------------------------------

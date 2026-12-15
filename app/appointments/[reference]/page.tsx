@@ -4,13 +4,45 @@ import { notFound } from "next/navigation";
 
 import { AppointmentCard } from "@/components/clipper/appointment-card";
 import { BookingConfirmation } from "@/components/clipper/booking-confirmation";
+import { CancelAppointment } from "@/components/clipper/cancel-appointment";
 import { getAppointmentByReference } from "@/lib/clipper/data";
+import { canCustomerCancel } from "@/lib/clipper/policy";
+import { formatKstDateTime } from "@/lib/clipper/time";
+import type { AppointmentDetails } from "@/lib/clipper/types";
 
 type AppointmentPageProps = {
   params: Promise<{ reference: string }>;
 };
 
 export const dynamic = "force-dynamic";
+
+function helpCopy(appointment: AppointmentDetails, canCancel: boolean) {
+  if (appointment.status === "cancelled") {
+    const when = formatKstDateTime(appointment.cancelledAt);
+    return {
+      title: "This visit was cancelled.",
+      body: when
+        ? `Cancelled ${when} KST. Questions? Give us a call.`
+        : "Questions? Give us a call.",
+    };
+  }
+  if (canCancel) {
+    return {
+      title: "Plans changed?",
+      body: "You can cancel online until 24 hours before your visit. For anything else, give us a call.",
+    };
+  }
+  if (appointment.status === "confirmed" && new Date(appointment.startsAt).getTime() > Date.now()) {
+    return {
+      title: "Need to change something?",
+      body: "Your visit is less than 24 hours away, so please call our tiny team and we'll take care of it.",
+    };
+  }
+  return {
+    title: "Need to change something?",
+    body: "Give our tiny team a call and we'll take care of it.",
+  };
+}
 
 export default async function AppointmentPage({ params }: AppointmentPageProps) {
   const { reference } = await params;
@@ -19,6 +51,9 @@ export default async function AppointmentPage({ params }: AppointmentPageProps) 
   if (!appointment) {
     notFound();
   }
+
+  const canCancel = canCustomerCancel(appointment);
+  const help = helpCopy(appointment, canCancel);
 
   return (
     <main className="relative min-h-screen overflow-hidden bg-[#f7f9fc] text-[#0a2540]">
@@ -41,14 +76,27 @@ export default async function AppointmentPage({ params }: AppointmentPageProps) 
             <AppointmentCard appointment={appointment} />
           </div>
 
-          <div className="mt-8 flex flex-col gap-4 rounded-2xl border border-[#dbe3ef] bg-white px-5 py-5 text-sm text-[#53627a] sm:flex-row sm:items-center sm:justify-between sm:px-7">
-            <div>
-              <p className="font-semibold text-[#0a2540]">Need to change something?</p>
-              <p className="mt-1">Give our tiny team a call and we&apos;ll take care of it.</p>
+          <div className="mt-8 rounded-2xl border border-[#dbe3ef] bg-white px-5 py-5 text-sm text-[#53627a] sm:px-7">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="font-semibold text-[#0a2540]">{help.title}</p>
+                <p className="mt-1">{help.body}</p>
+                {appointment.status === "cancelled" ? (
+                  <p className="mt-3 whitespace-pre-line break-words rounded-lg bg-[#fff0ef] px-3 py-2 text-[#9f3f38]">
+                    <span className="font-semibold">Reason: </span>
+                    {appointment.cancellationReason ?? "No reason given."}
+                  </p>
+                ) : null}
+              </div>
+              <a href="tel:+8225550142" className="inline-flex shrink-0 items-center gap-2 font-bold text-[#635bff] hover:text-[#0a2540]">
+                <Phone aria-hidden="true" className="size-4" /> 02-555-0142
+              </a>
             </div>
-            <a href="tel:+8225550142" className="inline-flex items-center gap-2 font-bold text-[#635bff] hover:text-[#0a2540]">
-              <Phone aria-hidden="true" className="size-4" /> 02-555-0142
-            </a>
+            {canCancel ? (
+              <div className="mt-4 border-t border-[#e6ebf1] pt-4">
+                <CancelAppointment reference={appointment.reference} petName={appointment.pet.name} />
+              </div>
+            ) : null}
           </div>
         </div>
 

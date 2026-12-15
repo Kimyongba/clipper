@@ -15,7 +15,7 @@ export type AvailableSlot = {
 
 export type AppointmentDetails = Omit<
   typeof appointments.$inferSelect,
-  "startsAt" | "endsAt" | "createdAt" | "updatedAt"
+  "startsAt" | "endsAt" | "cancelledAt" | "createdAt" | "updatedAt"
 > & {
   reference: string;
   pet: { name: string; breed: string };
@@ -23,6 +23,7 @@ export type AppointmentDetails = Omit<
   package: GroomingPackage;
   startsAt: string;
   endsAt: string;
+  cancelledAt: string | null;
   createdAt: string;
   updatedAt: string;
 };

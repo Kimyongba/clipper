@@ -29,7 +29,7 @@ export default async function AppointmentsPage() {
             {appointments.map((appointment) => (
               <Link key={appointment.id} href={`/appointments/${appointment.reference}`} className="grid gap-4 border-b border-[#e6ebf1] p-5 last:border-b-0 hover:bg-[#f7f9fc] sm:grid-cols-[1.25fr_1fr_auto] sm:items-center sm:p-7">
                 <div><p className="text-xl font-bold tracking-[-0.035em]">{appointment.pet.name} · {appointment.package.name}</p><p className="mt-1 text-sm text-[#53627a]">{appointment.neighborhood} · {appointment.groomer?.name ?? "Groomer pending"}</p></div>
-                <div><p className="text-sm font-semibold">{formatKstDateTime(appointment.startsAt)} KST</p><p className="mt-1 text-xs uppercase tracking-[0.1em] text-[#08775d]">{appointment.status}</p></div>
+                <div><p className="text-sm font-semibold">{formatKstDateTime(appointment.startsAt)} KST</p><p className="mt-1 text-xs uppercase tracking-[0.1em] text-[#08775d]">{appointment.status}</p>{appointment.status === "cancelled" && appointment.cancellationReason ? <p className="mt-1 line-clamp-1 text-xs text-[#9f3f38]" title={appointment.cancellationReason}>Reason: {appointment.cancellationReason}</p> : null}</div>
                 <div className="flex items-center justify-between gap-5 sm:block sm:text-right"><span className="font-bold">{formatWon(appointment.priceCents)}</span><span className="ml-4 text-[#635bff]">›</span></div>
               </Link>
             ))}

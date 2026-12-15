@@ -14,6 +14,8 @@ export const SLOT_INTERVAL_MINUTES = 30;
 export const SLOT_INTERVAL_MS = SLOT_INTERVAL_MINUTES * MINUTE_MS;
 /** Earliest bookable start, measured from now. */
 export const BOOKING_LEAD_TIME_MS = 2 * 60 * MINUTE_MS;
+/** Customers may cancel online until this long before the visit starts. */
+export const CANCELLATION_CUTOFF_MS = 24 * 60 * MINUTE_MS;
 
 type KstParts = {
   /** Calendar date in KST, `YYYY-MM-DD`. */
